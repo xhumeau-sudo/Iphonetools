@@ -1,0 +1,3 @@
+pymobiledevice3==11.77.5
+Pillow
+pillow-heif

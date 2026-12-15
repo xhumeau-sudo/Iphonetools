@@ -1,0 +1,7 @@
+.git
+data
+__pycache__
+*.log
+backup_log.json
+test_*.py
+*.bat
