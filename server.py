@@ -16,8 +16,16 @@ from datetime import datetime
 from pathlib import Path
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
-import tkinter as tk
-from tkinter import filedialog
+import base64
+import io
+import hmac
+
+try:  # Sélecteur de dossier natif (Windows) ; absent sur le NAS / dans Docker
+    import tkinter as tk
+    from tkinter import filedialog
+    HAS_TK = os.name == "nt"
+except ImportError:
+    HAS_TK = False
 
 from pymobiledevice3.lockdown import create_using_usbmux
 from pymobiledevice3.services.afc import AfcService
@@ -33,6 +41,43 @@ def _read_version() -> str:
         return "dev"
 
 APP_VERSION = _read_version()
+
+# ---------------------------------------------------------------------------
+# Configuration (variables d'environnement, utiles sur le NAS)
+# ---------------------------------------------------------------------------
+
+# Dossier de destination proposé par défaut
+DEFAULT_DEST = os.environ.get("IPHONETOOLS_DEST") or str(Path.home() / "Photos_iPhone")
+# Si défini, les dossiers choisis doivent se trouver sous cette racine
+DEST_ROOT = os.environ.get("IPHONETOOLS_ROOT") or None
+# Si défini, la page demande ce mot de passe (identifiant libre)
+PASSWORD = os.environ.get("IPHONETOOLS_PASSWORD") or None
+
+
+def _dest_allowed(path: str) -> bool:
+    if not DEST_ROOT:
+        return True
+    try:
+        Path(path).resolve().relative_to(Path(DEST_ROOT).resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def list_dirs(path: str) -> dict:
+    """Liste les sous-dossiers de path (sélecteur de dossier dans la page)."""
+    base = Path(path or DEST_ROOT or DEFAULT_DEST)
+    if not base.is_dir() or not _dest_allowed(str(base)):
+        base = Path(DEST_ROOT or "/")
+    base = base.resolve()
+    try:
+        dirs = sorted((d.name for d in base.iterdir()
+                       if d.is_dir() and not d.name.startswith((".", "@", "#"))),
+                      key=str.lower)
+    except OSError:
+        dirs = []
+    parent = str(base.parent) if base.parent != base and _dest_allowed(str(base.parent)) else None
+    return {"path": str(base), "parent": parent, "dirs": dirs}
 
 # ---------------------------------------------------------------------------
 # Journal des sauvegardes (backup_log.json)
@@ -89,7 +134,7 @@ state = {
     "skipped_files": 0,
     "error_files":  0,
     "current_file": None,
-    "destination":  str(Path.home() / "Photos_iPhone"),
+    "destination":  DEFAULT_DEST,
     "log":          [],
     "error_msg":    None,
 }
@@ -1005,7 +1050,7 @@ tr:hover td { background:#fafafa; }
   <p class="sub">Albums iOS avec leurs vrais noms</p>
   <label>Dossier de destination</label>
   <div class="row">
-    <input type="text" id="dest" placeholder="Ex: C:\Users\Xavier\Photos_iPhone">
+    <input type="text" id="dest" placeholder="Dossier où copier les photos">
     <button class="btn-gray" onclick="browseFolder()">📁 Parcourir…</button>
     <button class="btn-blue" id="btn-scan" onclick="startScan()">🔍 Scanner l'iPhone</button>
   </div>
@@ -1047,6 +1092,22 @@ tr:hover td { background:#fafafa; }
       style="background:#dc3545;color:#fff;border:none;border-radius:6px;padding:7px 18px;font-size:13px;cursor:pointer;font-weight:600">
       ⏹ Interrompre
     </button>
+  </div>
+</div>
+
+<!-- Sélecteur de dossier (NAS) -->
+<div class="modal-overlay" id="dir-modal">
+  <div class="modal" style="max-width:480px">
+    <h3>Choisir le dossier</h3>
+    <p id="dir-path" style="font-size:13px;color:#555;word-break:break-all;margin:8px 0"></p>
+    <div id="dir-list" style="max-height:300px;overflow:auto;border:1px solid #eee;border-radius:8px;margin-bottom:10px"></div>
+    <div class="row" style="margin-bottom:12px">
+      <input type="text" id="dir-new" placeholder="Nouveau sous-dossier (facultatif)">
+    </div>
+    <div class="modal-btns">
+      <button class="btn-gray" onclick="closeDirModal()">Annuler</button>
+      <button class="btn-blue" onclick="chooseDir()">Choisir ce dossier</button>
+    </div>
   </div>
 </div>
 
@@ -1143,8 +1204,45 @@ function pushSelection() {
   renderAlbums();
 }
 
+const NATIVE_BROWSE = __NATIVE_BROWSE__;
+let dirCurrent = '';
+
+function openDir(path) {
+  fetch('/dirs?path=' + encodeURIComponent(path || '')).then(r => r.json()).then(d => {
+    dirCurrent = d.path;
+    document.getElementById('dir-path').textContent = d.path;
+    let html = '';
+    if (d.parent) html += '<div class="dir-item" data-p="' + esc(d.parent) + '">⬆️ ..</div>';
+    for (const n of d.dirs)
+      html += '<div class="dir-item" data-p="' + esc(d.path.replace(/\/$/, '') + '/' + n) + '">📁 ' + esc(n) + '</div>';
+    if (!d.dirs.length) html += '<div style="padding:8px 12px;color:#999;font-size:13px">Aucun sous-dossier</div>';
+    const list = document.getElementById('dir-list');
+    list.innerHTML = html;
+    list.querySelectorAll('.dir-item').forEach(el => {
+      el.style.cssText = 'padding:8px 12px;cursor:pointer;font-size:14px;border-bottom:1px solid #f4f4f4';
+      el.onclick = () => openDir(el.dataset.p);
+    });
+  });
+}
+
+function closeDirModal() { document.getElementById('dir-modal').classList.remove('show'); }
+
+function chooseDir() {
+  const extra = document.getElementById('dir-new').value.trim().replace(/[\/\\]/g, '_');
+  const path = extra ? dirCurrent.replace(/\/$/, '') + '/' + extra : dirCurrent;
+  document.getElementById('dest').value = path;
+  localStorage.setItem('iphone_dest', path);
+  document.getElementById('dir-new').value = '';
+  closeDirModal();
+}
+
 function browseFolder() {
   const current = document.getElementById('dest').value.trim();
+  if (!NATIVE_BROWSE) {
+    document.getElementById('dir-modal').classList.add('show');
+    openDir(current);
+    return;
+  }
   fetch('/browse', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({initial: current})})
   .then(r => r.json()).then(d => {
@@ -1316,7 +1414,7 @@ function esc(s) {
 
 document.getElementById('cb-jpeg').checked = !!localStorage.getItem('iphone_jpeg');
 const saved = localStorage.getItem('iphone_dest');
-if (saved) document.getElementById('dest').value = saved;
+document.getElementById('dest').value = saved || __DEFAULT_DEST__;
 document.getElementById('dest').addEventListener('input', e =>
   localStorage.setItem('iphone_dest', e.target.value));
 
@@ -1440,11 +1538,39 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length", 0))
         return json.loads(self.rfile.read(n)) if n else {}
 
+    def _authorized(self) -> bool:
+        """Mot de passe facultatif (IPHONETOOLS_PASSWORD), en authentification HTTP Basic."""
+        if not PASSWORD:
+            return True
+        h = self.headers.get("Authorization", "")
+        if h.startswith("Basic "):
+            try:
+                _, _, pw = base64.b64decode(h[6:]).decode("utf-8").partition(":")
+            except Exception:
+                pw = ""
+            if hmac.compare_digest(pw.encode(), PASSWORD.encode()):
+                return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Copie iPhone", charset="UTF-8"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
     def do_GET(self):
-        p = urlparse(self.path).path
+        if not self._authorized():
+            return
+        u = urlparse(self.path)
+        p = u.path
         if p in ("/", "/index.html"):
-            self._send(200, "text/html; charset=utf-8",
-                       HTML.replace("__APP_VERSION__", APP_VERSION).encode())
+            page = (HTML.replace("__APP_VERSION__", APP_VERSION)
+                        .replace("__NATIVE_BROWSE__", "true" if HAS_TK else "false")
+                        .replace("__DEFAULT_DEST__", json.dumps(DEFAULT_DEST)))
+            self._send(200, "text/html; charset=utf-8", page.encode())
+        elif p == "/dirs":
+            from urllib.parse import parse_qs
+            path = parse_qs(u.query).get("path", [""])[0]
+            self._send(200, "application/json",
+                       json.dumps(list_dirs(path), ensure_ascii=False).encode())
         elif p == "/version":
             self._send(200, "application/json",
                        json.dumps({"version": APP_VERSION}).encode())
@@ -1477,7 +1603,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, "text/plain", b"Not found")
 
     def do_POST(self):
+        if not self._authorized():
+            return
         p = urlparse(self.path).path
+        if p in ("/copy", "/convert-all", "/live-cleanup"):
+            n = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(n) if n else b""
+            self.rfile = io.BytesIO(raw)  # relu ensuite par _read_json()
+            dest = (json.loads(raw) if raw else {}).get("destination")
+            if dest and not _dest_allowed(dest):
+                self._send(400, "text/plain; charset=utf-8",
+                           f"Dossier interdit : choisissez un dossier sous {DEST_ROOT}".encode())
+                return
         if p == "/scan":
             with _lock:
                 busy = state["phase"] in ("scanning", "copying")
@@ -1487,7 +1624,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "application/json", b'{"ok":true}')
         elif p == "/browse":
             body = self._read_json()
-            folder = browse_folder(body.get("initial", ""))
+            folder = browse_folder(body.get("initial", "")) if HAS_TK else None
             self._send(200, "application/json",
                        json.dumps({"path": folder}).encode())
         elif p == "/copy":
