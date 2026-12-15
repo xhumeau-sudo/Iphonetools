@@ -57,6 +57,9 @@ La page de pilotage est accessible depuis n'importe quel navigateur de la maison
 ni à vos réglages de `compose.yaml`), puis Projet > `iphonetools` > Action > Construire.
 Le numéro de version affiché dans la page change.
 
-Variables reconnues : `IPHONETOOLS_PORT`, `IPHONETOOLS_HOST`, `IPHONETOOLS_DEST`,
+Dans Docker, la destination est imposée (`IPHONETOOLS_FIXED_DEST=1`) : tout est copié dans le
+dossier monté sur `/photos`, sans choix dans la page. Mettre `IPHONETOOLS_FIXED_DEST=0` pour le réactiver.
+
+Variables reconnues : `IPHONETOOLS_FIXED_DEST`, `IPHONETOOLS_PORT`, `IPHONETOOLS_HOST`, `IPHONETOOLS_DEST`,
 `IPHONETOOLS_ROOT` (racine autorisée pour les dossiers), `IPHONETOOLS_PASSWORD`,
 `IPHONETOOLS_DATA` (dossier du journal `backup_log.json`).

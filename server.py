@@ -50,6 +50,8 @@ APP_VERSION = _read_version()
 DEFAULT_DEST = os.environ.get("IPHONETOOLS_DEST") or str(Path.home() / "Photos_iPhone")
 # Si défini, les dossiers choisis doivent se trouver sous cette racine
 DEST_ROOT = os.environ.get("IPHONETOOLS_ROOT") or None
+# Si défini (NAS), la destination est imposée : DEFAULT_DEST, sans choix dans la page
+FIXED_DEST = os.environ.get("IPHONETOOLS_FIXED_DEST", "").lower() in ("1", "true", "oui", "yes")
 # Si défini, la page demande ce mot de passe (identifiant libre)
 PASSWORD = os.environ.get("IPHONETOOLS_PASSWORD") or None
 
@@ -1049,10 +1051,10 @@ tr:hover td { background:#fafafa; }
 <div class="card">
   <h1>Copie iPhone &#8594; PC <span class="badge badge-idle" title="Version de l'application">v__APP_VERSION__</span></h1>
   <p class="sub">Albums iOS avec leurs vrais noms</p>
-  <label>Dossier de destination</label>
+  <label class="dest-choice">Dossier de destination</label>
   <div class="row">
-    <input type="text" id="dest" placeholder="Dossier où copier les photos">
-    <button class="btn-gray" onclick="browseFolder()">📁 Parcourir…</button>
+    <input type="text" id="dest" class="dest-choice" placeholder="Dossier où copier les photos">
+    <button class="btn-gray dest-choice" onclick="browseFolder()">📁 Parcourir…</button>
     <button class="btn-blue" id="btn-scan" onclick="startScan()">🔍 Scanner l'iPhone</button>
   </div>
   <div style="margin-top:12px">
@@ -1415,7 +1417,9 @@ function esc(s) {
 
 document.getElementById('cb-jpeg').checked = !!localStorage.getItem('iphone_jpeg');
 const saved = localStorage.getItem('iphone_dest');
-document.getElementById('dest').value = saved || __DEFAULT_DEST__;
+const FIXED_DEST = __FIXED_DEST__;
+document.getElementById('dest').value = FIXED_DEST ? __DEFAULT_DEST__ : (saved || __DEFAULT_DEST__);
+if (FIXED_DEST) document.querySelectorAll('.dest-choice').forEach(el => el.style.display = 'none');
 document.getElementById('dest').addEventListener('input', e =>
   localStorage.setItem('iphone_dest', e.target.value));
 
@@ -1565,6 +1569,7 @@ class Handler(BaseHTTPRequestHandler):
         if p in ("/", "/index.html"):
             page = (HTML.replace("__APP_VERSION__", APP_VERSION)
                         .replace("__NATIVE_BROWSE__", "true" if HAS_TK else "false")
+                        .replace("__FIXED_DEST__", "true" if FIXED_DEST else "false")
                         .replace("__DEFAULT_DEST__", json.dumps(DEFAULT_DEST)))
             self._send(200, "text/html; charset=utf-8", page.encode())
         elif p == "/dirs":
@@ -1633,7 +1638,7 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 if state["phase"] == "copying":
                     self._send(409, "text/plain", b"Busy"); return
-                dest = body.get("destination", state["destination"])
+                dest = DEFAULT_DEST if FIXED_DEST else body.get("destination", state["destination"])
                 state["destination"] = dest
             start_copy(dest, body.get("selected", []), bool(body.get("convert_jpeg")))
             self._send(200, "application/json", b'{"ok":true}')
@@ -1642,7 +1647,7 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 if state["phase"] in ("scanning", "copying"):
                     self._send(409, "text/plain", b"Busy"); return
-                dest = body.get("destination", state["destination"])
+                dest = DEFAULT_DEST if FIXED_DEST else body.get("destination", state["destination"])
             start_convert_all(dest)
             self._send(200, "application/json", b'{"ok":true}')
         elif p == "/live-cleanup":
@@ -1650,7 +1655,7 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 if state["phase"] in ("scanning", "copying"):
                     self._send(409, "text/plain", b"Busy"); return
-                dest = body.get("destination", state["destination"])
+                dest = DEFAULT_DEST if FIXED_DEST else body.get("destination", state["destination"])
                 state["destination"] = dest
             start_live_cleanup(dest)
             self._send(200, "application/json", b'{"ok":true}')
