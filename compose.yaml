@@ -12,13 +12,11 @@ services:
     volumes:
       - /dev/bus/usb:/dev/bus/usb
       - /run/udev:/run/udev:ro
-      # Où arrivent les photos. Par défaut dans le dossier du projet (créé automatiquement).
+      # Où arrivent les photos. Par défaut dans le dossier du projet (à créer dans File Station).
       # Pour un dossier partagé existant : - /volume1/NOM_DU_PARTAGE:/photos
       - ./photos:/photos
       # Appairages iPhone et journal des sauvegardes (à garder)
-      - ./data/lockdown:/var/lib/lockdown
-      - ./data/pymobiledevice3:/root/.pymobiledevice3
-      - ./data/app:/data
+      - ./data:/data
     environment:
       # Mot de passe demandé par la page (identifiant au choix). À changer !
       - IPHONETOOLS_PASSWORD=change-moi

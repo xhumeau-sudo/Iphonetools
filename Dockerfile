@@ -21,7 +21,7 @@ ENV IPHONETOOLS_HOST=0.0.0.0 \
     PYTHONIOENCODING=utf-8
 
 # Appairages iPhone (« Faire confiance ») et journal des sauvegardes conservés ici
-VOLUME ["/var/lib/lockdown", "/root/.pymobiledevice3", "/data"]
+VOLUME ["/data"]
 EXPOSE 8765
 
 HEALTHCHECK --interval=60s --timeout=5s CMD python -c "import urllib.request,os; urllib.request.urlopen('http://127.0.0.1:%s/version' % os.environ['IPHONETOOLS_PORT'])" || exit 1

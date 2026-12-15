@@ -49,6 +49,7 @@ La page de pilotage est accessible depuis n'importe quel navigateur de la maison
 5. **Premier branchement** : brancher l'iPhone sur un port USB du NAS, le déverrouiller, ouvrir
    la page et cliquer sur « Scanner l'iPhone ». Accepter « Faire confiance » sur l'iPhone, puis
    scanner à nouveau. L'appairage est conservé dans `data/`.
+   Avant l'étape 4, créer dans `docker/iphonetools` les dossiers `data` et `photos` (Synology refuse de monter un dossier absent).
 
 **Mise à jour** : remplacer les fichiers par ceux de la nouvelle version (sans toucher à `data/`
 ni à vos réglages de `compose.yaml`), puis Projet > `iphonetools` > Action > Construire.
