@@ -19,4 +19,4 @@ services:
     environment:
       # Mot de passe demandé par la page (identifiant au choix). À changer !
       - IPHONETOOLS_PASSWORD=change-moi
-      - IPHONETOOLS_DEST=/photos/iPhone
+      - IPHONETOOLS_DEST=/photos

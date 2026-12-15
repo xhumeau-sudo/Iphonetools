@@ -15,7 +15,7 @@ RUN chmod +x docker-entrypoint.sh
 ENV IPHONETOOLS_HOST=0.0.0.0 \
     IPHONETOOLS_PORT=8765 \
     IPHONETOOLS_ROOT=/photos \
-    IPHONETOOLS_DEST=/photos/Photos_iPhone \
+    IPHONETOOLS_DEST=/photos \
     IPHONETOOLS_DATA=/data \
     PYTHONUNBUFFERED=1 \
     PYTHONIOENCODING=utf-8

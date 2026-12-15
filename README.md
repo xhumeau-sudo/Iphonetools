@@ -37,11 +37,14 @@ La page de pilotage est accessible depuis n'importe quel navigateur de la maison
 1. **Container Manager** : l'installer depuis le Centre de paquets.
 2. **Fichiers** : télécharger ce dépôt (GitHub > Code > Download ZIP) et extraire son contenu
    avec File Station dans `/volume1/docker/iphonetools` (créer le dossier partagé `docker` s'il
-   n'existe pas).
+   n'existe pas). Créer aussi le sous-dossier `docker/iphonetools/data` : Synology refuse de
+   démarrer un conteneur dont un dossier monté n'existe pas.
 3. **Réglages** : ouvrir `compose.yaml` et adapter :
    - `IPHONETOOLS_PASSWORD` : le mot de passe de la page ;
-   - `./photos:/photos` : où arrivent les photos (par défaut `docker/iphonetools/photos`, ou `/volume1/NOM_DU_PARTAGE` pour un dossier partagé existant) ;
-   - `IPHONETOOLS_DEST` : le sous-dossier proposé par défaut.
+   - `./photos:/photos` : où arrivent les photos. Mettre plutôt le dossier partagé voulu, entre
+     guillemets s'il contient des espaces, par exemple
+     `"/volume1/Photos/000 - Transfert Iphone:/photos"` (ce dossier doit déjà exister) ;
+   - `IPHONETOOLS_DEST` : le dossier proposé par défaut (`/photos` = le dossier ci-dessus).
 4. **Lancement** : Container Manager > Projet > Créer, nom `iphonetools`, chemin
    `/volume1/docker/iphonetools`, « Utiliser le compose.yaml existant », puis Terminé.
    L'image est construite puis démarrée (quelques minutes la première fois). Elle redémarre
@@ -49,7 +52,6 @@ La page de pilotage est accessible depuis n'importe quel navigateur de la maison
 5. **Premier branchement** : brancher l'iPhone sur un port USB du NAS, le déverrouiller, ouvrir
    la page et cliquer sur « Scanner l'iPhone ». Accepter « Faire confiance » sur l'iPhone, puis
    scanner à nouveau. L'appairage est conservé dans `data/`.
-   Avant l'étape 4, créer dans `docker/iphonetools` les dossiers `data` et `photos` (Synology refuse de monter un dossier absent).
 
 **Mise à jour** : remplacer les fichiers par ceux de la nouvelle version (sans toucher à `data/`
 ni à vos réglages de `compose.yaml`), puis Projet > `iphonetools` > Action > Construire.
