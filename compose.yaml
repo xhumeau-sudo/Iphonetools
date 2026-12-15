@@ -12,8 +12,9 @@ services:
     volumes:
       - /dev/bus/usb:/dev/bus/usb
       - /run/udev:/run/udev:ro
-      # Dossier partagé où arrivent les photos (à adapter)
-      - /volume1/photo:/photos
+      # Où arrivent les photos. Par défaut dans le dossier du projet (créé automatiquement).
+      # Pour un dossier partagé existant : - /volume1/NOM_DU_PARTAGE:/photos
+      - ./photos:/photos
       # Appairages iPhone et journal des sauvegardes (à garder)
       - ./data/lockdown:/var/lib/lockdown
       - ./data/pymobiledevice3:/root/.pymobiledevice3

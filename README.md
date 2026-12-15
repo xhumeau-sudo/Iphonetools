@@ -40,7 +40,7 @@ La page de pilotage est accessible depuis n'importe quel navigateur de la maison
    n'existe pas).
 3. **Réglages** : ouvrir `compose.yaml` et adapter :
    - `IPHONETOOLS_PASSWORD` : le mot de passe de la page ;
-   - `/volume1/photo:/photos` : le dossier partagé du NAS où arrivent les photos ;
+   - `./photos:/photos` : où arrivent les photos (par défaut `docker/iphonetools/photos`, ou `/volume1/NOM_DU_PARTAGE` pour un dossier partagé existant) ;
    - `IPHONETOOLS_DEST` : le sous-dossier proposé par défaut.
 4. **Lancement** : Container Manager > Projet > Créer, nom `iphonetools`, chemin
    `/volume1/docker/iphonetools`, « Utiliser le compose.yaml existant », puis Terminé.
