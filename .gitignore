@@ -5,3 +5,4 @@ __pycache__/
 backup_log.json
 .env
 *.log
+data/

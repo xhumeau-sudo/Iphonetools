@@ -1,0 +1,24 @@
+# Synology Container Manager > Projet > Créer : choisir ce dossier, ce fichier est repris tel quel.
+services:
+  iphonetools:
+    build: .
+    image: iphonetools:local
+    container_name: iphonetools
+    restart: unless-stopped
+    # Réseau de l'hôte : page sur http://IP-DU-NAS:8765 et détection USB à chaud
+    network_mode: host
+    # Nécessaire pour accéder à l'iPhone branché en USB sur le NAS
+    privileged: true
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - /run/udev:/run/udev:ro
+      # Dossier partagé où arrivent les photos (à adapter)
+      - /volume1/photo:/photos
+      # Appairages iPhone et journal des sauvegardes (à garder)
+      - ./data/lockdown:/var/lib/lockdown
+      - ./data/pymobiledevice3:/root/.pymobiledevice3
+      - ./data/app:/data
+    environment:
+      # Mot de passe demandé par la page (identifiant au choix). À changer !
+      - IPHONETOOLS_PASSWORD=change-moi
+      - IPHONETOOLS_DEST=/photos/iPhone

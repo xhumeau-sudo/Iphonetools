@@ -83,7 +83,8 @@ def list_dirs(path: str) -> dict:
 # Journal des sauvegardes (backup_log.json)
 # ---------------------------------------------------------------------------
 
-BACKUP_LOG = Path(__file__).parent / "backup_log.json"
+# IPHONETOOLS_DATA : dossier persistant (Docker) ; sinon à côté de server.py
+BACKUP_LOG = Path(os.environ.get("IPHONETOOLS_DATA") or Path(__file__).parent) / "backup_log.json"
 _blog_lock = threading.Lock()
 
 

@@ -27,3 +27,33 @@ L'application a besoin de l'iPhone branché en USB sur le PC, elle tourne donc s
 
 L'application reste alors accessible en permanence sur http://localhost:8765.
 Variables optionnelles : `IPHONETOOLS_PORT` (8765 par défaut), `IPHONETOOLS_HOST` (127.0.0.1 par défaut).
+
+## Installation sur le NAS Synology (DS220+)
+
+L'iPhone se branche en USB sur le NAS, qui fait tourner l'application en permanence.
+La page de pilotage est accessible depuis n'importe quel navigateur de la maison :
+`http://IP-DU-NAS:8765` (mot de passe demandé).
+
+1. **Container Manager** : l'installer depuis le Centre de paquets.
+2. **Fichiers** : télécharger ce dépôt (GitHub > Code > Download ZIP) et extraire son contenu
+   avec File Station dans `/volume1/docker/iphonetools` (créer le dossier partagé `docker` s'il
+   n'existe pas).
+3. **Réglages** : ouvrir `compose.yaml` et adapter :
+   - `IPHONETOOLS_PASSWORD` : le mot de passe de la page ;
+   - `/volume1/photo:/photos` : le dossier partagé du NAS où arrivent les photos ;
+   - `IPHONETOOLS_DEST` : le sous-dossier proposé par défaut.
+4. **Lancement** : Container Manager > Projet > Créer, nom `iphonetools`, chemin
+   `/volume1/docker/iphonetools`, « Utiliser le compose.yaml existant », puis Terminé.
+   L'image est construite puis démarrée (quelques minutes la première fois). Elle redémarre
+   toute seule avec le NAS ou en cas de plantage.
+5. **Premier branchement** : brancher l'iPhone sur un port USB du NAS, le déverrouiller, ouvrir
+   la page et cliquer sur « Scanner l'iPhone ». Accepter « Faire confiance » sur l'iPhone, puis
+   scanner à nouveau. L'appairage est conservé dans `data/`.
+
+**Mise à jour** : remplacer les fichiers par ceux de la nouvelle version (sans toucher à `data/`
+ni à vos réglages de `compose.yaml`), puis Projet > `iphonetools` > Action > Construire.
+Le numéro de version affiché dans la page change.
+
+Variables reconnues : `IPHONETOOLS_PORT`, `IPHONETOOLS_HOST`, `IPHONETOOLS_DEST`,
+`IPHONETOOLS_ROOT` (racine autorisée pour les dossiers), `IPHONETOOLS_PASSWORD`,
+`IPHONETOOLS_DATA` (dossier du journal `backup_log.json`).
