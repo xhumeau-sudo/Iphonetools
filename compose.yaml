@@ -1,22 +1,38 @@
-# Synology Container Manager > Projet > Créer : choisir ce dossier, ce fichier est repris tel quel.
+# Synology Container Manager > Projet > Créer : choisir le dossier docker/iphonetools,
+# « Utiliser le compose.yaml existant ». Aucun code sur le NAS : l'image vient de GitHub.
 services:
   iphonetools:
-    build: .
-    image: iphonetools:local
+    image: ghcr.io/xhumeau-sudo/iphonetools:latest
     container_name: iphonetools
     restart: unless-stopped
     # Réseau de l'hôte : page sur http://IP-DU-NAS:8765 et détection USB à chaud
     network_mode: host
     # Nécessaire pour accéder à l'iPhone branché en USB sur le NAS
     privileged: true
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+      - com.centurylinklabs.watchtower.scope=iphonetools
     volumes:
       - /dev/bus/usb:/dev/bus/usb
-      # Où arrivent les photos. Par défaut dans le dossier du projet (à créer dans File Station).
-      # Pour un dossier partagé existant : - /volume1/NOM_DU_PARTAGE:/photos
+      # Où arrivent les photos (le dossier doit exister). Guillemets si espaces.
       - ./photos:/photos
-      # Appairages iPhone et journal des sauvegardes (à garder)
+      # Appairages iPhone et journal des sauvegardes (dossier data à créer)
       - ./data:/data
     environment:
       # Mot de passe demandé par la page (identifiant au choix). À changer !
       - IPHONETOOLS_PASSWORD=change-moi
-      - IPHONETOOLS_DEST=/photos
+
+  # iphonetools-updater : vérifie toutes les 5 minutes si GitHub a publié une nouvelle image
+  iphonetools-updater:
+    image: ghcr.io/nicholas-fedor/watchtower:latest
+    container_name: iphonetools-updater
+    restart: unless-stopped
+    labels:
+      - com.centurylinklabs.watchtower.scope=iphonetools
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - WATCHTOWER_POLL_INTERVAL=300
+      - WATCHTOWER_CLEANUP=true
+      - WATCHTOWER_LABEL_ENABLE=true
+      - WATCHTOWER_SCOPE=iphonetools
