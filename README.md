@@ -53,7 +53,13 @@ La page de pilotage est accessible depuis n'importe quel navigateur de la maison
    la page et cliquer sur « Scanner l'iPhone ». Accepter « Faire confiance » sur l'iPhone, puis
    scanner à nouveau. L'appairage est conservé dans `data/`.
 
-**Mise à jour** : remplacer les fichiers par ceux de la nouvelle version (sans toucher à `data/`
+**Mise à jour automatique** : créer une fois dans DSM > Panneau de configuration > Planificateur
+de tâches une tâche « Script défini par l'utilisateur », utilisateur `root`, toutes les 5 minutes,
+avec la commande `sh /volume1/docker/iphonetools/maj_auto_nas.sh`. Il suffit ensuite de déposer
+les nouveaux fichiers dans `docker/iphonetools` : le NAS reconstruit l'app tout seul
+(journal dans `data/maj_auto.log`).
+
+**Mise à jour manuelle** : remplacer les fichiers par ceux de la nouvelle version (sans toucher à `data/`
 ni à vos réglages de `compose.yaml`), puis Projet > `iphonetools` > Action > Construire.
 Le numéro de version affiché dans la page change.
 
