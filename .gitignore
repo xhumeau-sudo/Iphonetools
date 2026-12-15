@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.bak*
+*.bak-*
+backup_log.json
+.env
+*.log
