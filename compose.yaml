@@ -11,7 +11,6 @@ services:
     privileged: true
     volumes:
       - /dev/bus/usb:/dev/bus/usb
-      - /run/udev:/run/udev:ro
       # Où arrivent les photos. Par défaut dans le dossier du projet (à créer dans File Station).
       # Pour un dossier partagé existant : - /volume1/NOM_DU_PARTAGE:/photos
       - ./photos:/photos
