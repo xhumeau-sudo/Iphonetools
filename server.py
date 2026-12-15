@@ -14,13 +14,25 @@ import os
 import threading
 from datetime import datetime
 from pathlib import Path
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse
 import tkinter as tk
 from tkinter import filedialog
 
 from pymobiledevice3.lockdown import create_using_usbmux
 from pymobiledevice3.services.afc import AfcService
+
+# ---------------------------------------------------------------------------
+# Version (fichier VERSION à la racine du dépôt)
+# ---------------------------------------------------------------------------
+
+def _read_version() -> str:
+    try:
+        return (Path(__file__).parent / "VERSION").read_text(encoding="utf-8").strip() or "dev"
+    except OSError:
+        return "dev"
+
+APP_VERSION = _read_version()
 
 # ---------------------------------------------------------------------------
 # Journal des sauvegardes (backup_log.json)
@@ -874,7 +886,15 @@ def start_delete(album_name: str):
 # Sélecteur de dossier natif Windows
 # ---------------------------------------------------------------------------
 
+_browse_lock = threading.Lock()
+
+
 def browse_folder(initial: str = "") -> str | None:
+    with _browse_lock:  # une seule fenêtre Tk à la fois (serveur multi-thread)
+        return _browse_folder(initial)
+
+
+def _browse_folder(initial: str) -> str | None:
     root = tk.Tk()
     root.withdraw()
     root.attributes("-topmost", True)
@@ -895,7 +915,7 @@ HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Copie iPhone</title>
+<title>Copie iPhone v__APP_VERSION__</title>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -981,7 +1001,7 @@ tr:hover td { background:#fafafa; }
 <div class="wrap">
 
 <div class="card">
-  <h1>Copie iPhone &#8594; PC</h1>
+  <h1>Copie iPhone &#8594; PC <span class="badge badge-idle" title="Version de l'application">v__APP_VERSION__</span></h1>
   <p class="sub">Albums iOS avec leurs vrais noms</p>
   <label>Dossier de destination</label>
   <div class="row">
@@ -1423,7 +1443,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         p = urlparse(self.path).path
         if p in ("/", "/index.html"):
-            self._send(200, "text/html; charset=utf-8", HTML.encode())
+            self._send(200, "text/html; charset=utf-8",
+                       HTML.replace("__APP_VERSION__", APP_VERSION).encode())
+        elif p == "/version":
+            self._send(200, "application/json",
+                       json.dumps({"version": APP_VERSION}).encode())
         elif p == "/state":
             with _lock:
                 body = json.dumps(state, ensure_ascii=False).encode()
@@ -1508,12 +1532,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    import sys
     import webbrowser
-    port   = 8765
-    server = HTTPServer(("127.0.0.1", port), Handler)
-    print(f"Serveur demarre : http://localhost:{port}")
+    port   = int(os.environ.get("IPHONETOOLS_PORT", "8765"))
+    host   = os.environ.get("IPHONETOOLS_HOST", "127.0.0.1")
+    server = ThreadingHTTPServer((host, port), Handler)
+    print(f"Copie iPhone v{APP_VERSION} - serveur demarre : http://localhost:{port}")
     print("Ctrl+C pour arreter.\n")
-    webbrowser.open(f"http://localhost:{port}")
+    if "--no-browser" not in sys.argv:
+        webbrowser.open(f"http://localhost:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
