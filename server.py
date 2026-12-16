@@ -1562,10 +1562,11 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
-        if not self._authorized():
-            return
         u = urlparse(self.path)
         p = u.path
+        # /version reste accessible sans mot de passe : utilisé par le contrôle de santé Docker
+        if p != "/version" and not self._authorized():
+            return
         if p in ("/", "/index.html"):
             page = (HTML.replace("__APP_VERSION__", APP_VERSION)
                         .replace("__NATIVE_BROWSE__", "true" if HAS_TK else "false")
