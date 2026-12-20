@@ -86,7 +86,8 @@ def list_dirs(path: str) -> dict:
 # ---------------------------------------------------------------------------
 
 # IPHONETOOLS_DATA : dossier persistant (Docker) ; sinon à côté de server.py
-BACKUP_LOG = Path(os.environ.get("IPHONETOOLS_DATA") or Path(__file__).parent) / "backup_log.json"
+DATA_DIR = Path(os.environ.get("IPHONETOOLS_DATA") or Path(__file__).parent)
+BACKUP_LOG = DATA_DIR / "backup_log.json"
 _blog_lock = threading.Lock()
 
 
@@ -98,29 +99,42 @@ def _norm_key(s: str) -> str:
 
 _DATE_PREFIX = re.compile(r"^\d{4}[^-]*-\s*")
 
-def _load_backup_log() -> dict:
+def _read_backup_file() -> dict:
+    """Contenu brut de backup_log.json ({nom d'album: {count, date}})."""
     try:
-        raw = json.loads(BACKUP_LOG.read_text(encoding="utf-8")) if BACKUP_LOG.exists() else {}
-        result = {}
-        for k, v in raw.items():
-            result[_norm_key(k)] = v
-            # Indexe aussi le titre seul sans préfixe date ("2025 08 - Monastir" → "monastir")
-            title = _DATE_PREFIX.sub("", k).strip()
-            if title and title != k:
-                tk = _norm_key(title)
-                if tk not in result:
-                    result[tk] = v
-        return result
+        return json.loads(BACKUP_LOG.read_text(encoding="utf-8")) if BACKUP_LOG.exists() else {}
     except Exception:
         return {}
+
+
+def _load_backup_log(aliases: bool = True) -> dict:
+    """
+    Journal indexé par clé normalisée. aliases=True indexe aussi le titre seul sans
+    préfixe date ("2025 08 - Monastir" → "monastir"), utile pour l'affichage seulement.
+    """
+    result = {}
+    for k, v in _read_backup_file().items():
+        result[_norm_key(k)] = v
+        if not aliases:
+            continue
+        title = _DATE_PREFIX.sub("", k).strip()
+        if title and title != k:
+            tk = _norm_key(title)
+            if tk not in result:
+                result[tk] = v
+    return result
 
 
 def _save_backup_entry(name: str, count: int):
     from datetime import date
     with _blog_lock:
-        log = _load_backup_log()
+        key = _norm_key(name)
+        # Une seule entrée par album (les anciennes variantes du même nom sont retirées)
+        log = {k: v for k, v in _read_backup_file().items() if _norm_key(k) != key}
         log[name] = {"count": count, "date": date.today().isoformat()}
-        BACKUP_LOG.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = BACKUP_LOG.with_name(BACKUP_LOG.name + ".tmp")
+        tmp.write_text(json.dumps(log, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, BACKUP_LOG)
 
 
 # ---------------------------------------------------------------------------
@@ -315,7 +329,7 @@ async def _copy_live_mov(afc, f: dict, photo_dest: Path) -> str | None:
     n = 2
     while mov_dest.exists():  # jamais d'écrasement
         mov_dest = photo_dest.with_name(f"{photo_dest.stem} ({n}).MOV"); n += 1
-    mov_dest.write_bytes(await afc.get_file_contents(f["live_mov"]))
+    await _download(afc, f["live_mov"], mov_dest, size)
     return mov_dest.name
 
 
@@ -325,6 +339,47 @@ def _numbered(name: str, n: int) -> str:
         return name
     p = Path(name)
     return f"{p.stem} ({n}){p.suffix}"
+
+
+PART_SUFFIX = ".part"
+_CHUNK = 4 * 1024 * 1024
+
+
+async def _download(afc, src: str, dest: Path, size: int) -> int:
+    """
+    Copie src (iPhone) vers dest par morceaux de 4 Mo (une longue vidéo ne remplit pas
+    la mémoire). On écrit dans « dest.part », on vérifie la taille, puis on renomme :
+    une copie interrompue ne laisse jamais de fichier tronqué sous le nom final.
+    """
+    tmp = dest.with_name(dest.name + PART_SUFFIX)
+    written = 0
+    try:
+        handle = await afc.fopen(src)
+        try:
+            with open(tmp, "wb") as out:
+                while written < size:
+                    chunk = await afc.fread(handle, min(_CHUNK, size - written))
+                    if not chunk:
+                        break
+                    out.write(chunk)
+                    written += len(chunk)
+        finally:
+            await afc.fclose(handle)
+        if written != size or tmp.stat().st_size != size:
+            raise IOError(f"copie incomplete ({written} / {size} octets)")
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return written
+
+
+def _remove_stale_parts(folder: Path):
+    """Supprime les « .part » laissés par une copie interrompue brutalement (redémarrage)."""
+    if folder.is_dir():
+        for p in folder.rglob("*" + PART_SUFFIX):
+            if p.is_file():
+                p.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------------
@@ -374,7 +429,14 @@ async def _do_scan():
     log(f"Scan termine : {len(albums)} albums, {state['total_files']} fichiers")
 
 
+def _claim(phase: str):
+    """Passe tout de suite dans la phase demandée, pour qu'une 2e demande soit refusée."""
+    with _lock:
+        state["phase"] = phase
+
+
 def start_scan():
+    _claim("scanning")
     def run():
         asyncio.run(_do_scan())
     threading.Thread(target=run, daemon=True).start()
@@ -444,9 +506,11 @@ async def _do_copy(destination: str, selected_names: list, convert_jpeg: bool = 
                 log(f"\nAlbum : {album['name'].strip()}  ({album['count']} fichiers)")
                 album_dest = dest / album["name"].strip()
                 album_dest.mkdir(parents=True, exist_ok=True)
+                _remove_stale_parts(album_dest)
 
                 claimed = set()   # fichiers PC déjà attribués à une photo pendant cette copie
-                for f in _get_album_files(conn, jt, ac, asc, album["pk"]):
+                files = _get_album_files(conn, jt, ac, asc, album["pk"])
+                for f in files:
                     with _lock:
                         if _stop_copy:
                             state["phase"] = "done"
@@ -500,12 +564,11 @@ async def _do_copy(destination: str, selected_names: list, convert_jpeg: bool = 
                                 album["skipped"] += 1
                             log(f"  ~ {f['disk_name']} renomme en {filename}")
                         else:
-                            data = await afc.get_file_contents(f["path"])
-                            dest_file.write_bytes(data)
+                            n_bytes = await _download(afc, f["path"], dest_file, size)
                             with _lock:
                                 state["done_files"] += 1
                                 album["done"] += 1
-                            log(f"  + {filename}  ({len(data)//1024} Ko)")
+                            log(f"  + {filename}  ({n_bytes//1024} Ko)")
 
                         if convert and dest_file.exists():
                             jpg = await asyncio.to_thread(_heic_file_to_jpeg, dest_file)
@@ -521,7 +584,13 @@ async def _do_copy(destination: str, selected_names: list, convert_jpeg: bool = 
                             album["errors"] += 1
                         log(f"  ! {filename}  erreur : {e}")
 
-                _save_backup_entry(album["name"], album["count"])
+                # Marqué « sauvegardé » seulement si tout l'album est copié sans erreur :
+                # c'est ce qui autorise ensuite sa suppression sur l'iPhone.
+                if album["errors"]:
+                    log(f"  Album NON marque sauvegarde : {album['errors']} erreur(s). "
+                        "Relancez la copie avant de le supprimer.")
+                else:
+                    _save_backup_entry(album["name"], len(files))
 
             conn.close()
 
@@ -541,6 +610,7 @@ async def _do_copy(destination: str, selected_names: list, convert_jpeg: bool = 
 def start_copy(destination: str, selected_names: list, convert_jpeg: bool = False):
     global _stop_copy
     _stop_copy = False
+    _claim("copying")
     def run():
         asyncio.run(_do_copy(destination, selected_names, convert_jpeg))
     threading.Thread(target=run, daemon=True).start()
@@ -575,9 +645,15 @@ def _write_new(path: Path, data: bytes) -> Path | None:
             return None
         cand = path.with_name(f"{path.stem} ({n}){path.suffix}"); n += 1
     cand.parent.mkdir(parents=True, exist_ok=True)
-    cand.write_bytes(data)
-    if cand.stat().st_size != len(data):
-        raise IOError(f"copie incomplete : {cand}")
+    tmp = cand.with_name(cand.name + PART_SUFFIX)
+    try:
+        tmp.write_bytes(data)
+        if tmp.stat().st_size != len(data):
+            raise IOError(f"copie incomplete : {cand}")
+        os.replace(tmp, cand)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return cand
 
 
@@ -754,12 +830,14 @@ def _convert_one(p: Path):
 def start_convert_all(destination: str):
     global _stop_copy
     _stop_copy = False
+    _claim("copying")
     threading.Thread(target=_do_convert_all, args=(destination,), daemon=True).start()
 
 
 def start_live_cleanup(destination: str):
     global _stop_copy
     _stop_copy = False
+    _claim("copying")
     threading.Thread(target=lambda: asyncio.run(_do_live_cleanup(destination)), daemon=True).start()
 
 
@@ -786,6 +864,39 @@ def _del_set(**kw):
             delete_state[k] = v
 
 
+SQLITE_BACKUP_DIR = "sauvegardes_photos_sqlite"
+SQLITE_BACKUPS_KEPT = 5
+
+
+def _backup_photos_db(tmp: Path) -> Path:
+    """
+    Garde une copie de Photos.sqlite (+ -wal, -shm) tel qu'il était sur l'iPhone, avant
+    qu'on le modifie. Les SQLITE_BACKUPS_KEPT dernières copies sont conservées dans DATA_DIR.
+    """
+    import shutil
+    root = DATA_DIR / SQLITE_BACKUP_DIR
+    target = root / datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
+    target.mkdir(parents=True, exist_ok=True)
+    for p in tmp.glob("Photos.sqlite*"):
+        shutil.copy2(p, target / p.name)
+    for old in sorted(d for d in root.iterdir() if d.is_dir())[:-SQLITE_BACKUPS_KEPT]:
+        shutil.rmtree(old, ignore_errors=True)
+    return target
+
+
+def _check_backed_up(album_name: str, current_count: int) -> str | None:
+    """Message d'erreur si l'album n'a pas été entièrement copié sans erreur, sinon None."""
+    entry = _load_backup_log(aliases=False).get(_norm_key(album_name))
+    if not entry:
+        return (f"« {album_name.strip()} » n'a jamais été copié sans erreur : "
+                "copiez-le avant de le supprimer.")
+    if entry.get("count") != current_count:
+        return (f"« {album_name.strip()} » : {current_count} fichiers sur l'iPhone, mais "
+                f"{entry.get('count')} copiés le {entry.get('date')}. "
+                "Relancez la copie avant de le supprimer.")
+    return None
+
+
 async def _do_delete_album(album_name: str):
     _del_set(phase="running", album=album_name, total=0, done=0, freed_bytes=0, error=None)
 
@@ -796,30 +907,12 @@ async def _do_delete_album(album_name: str):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             tmp = Path(tmp)
             db_path = tmp / "Photos.sqlite"
-            db_path.write_bytes(await afc.get_file_contents("/PhotoData/Photos.sqlite"))
-            for ext in ("-wal", "-shm"):
-                try:
-                    (tmp / f"Photos.sqlite{ext}").write_bytes(
-                        await afc.get_file_contents(f"/PhotoData/Photos.sqlite{ext}")
-                    )
-                except Exception:
-                    pass
-
-            conn = sqlite3.connect(str(db_path))
-
-            # Trouve la table de jointure
-            jt = ac = asc = None
-            for (name,) in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
-            ):
-                if not (name.startswith("Z_") and name.endswith("ASSETS")):
-                    continue
-                cols = [r[1] for r in conn.execute(f"PRAGMA table_info({name})")]
-                ac_  = next((c for c in cols if re.fullmatch(r"Z_\d+ALBUMS", c)), None)
-                asc_ = next((c for c in cols if re.fullmatch(r"Z_\d+ASSETS", c)), None)
-                if ac_ and asc_:
-                    jt, ac, asc = name, ac_, asc_
-                    break
+            conn = await _open_db(afc, tmp)
+            jt, ac, asc = _discover_join_table(conn)
+            if not jt:
+                conn.close()
+                _del_set(phase="error", error="Table de jointure introuvable dans Photos.sqlite")
+                return
 
             asset_pks = []
             file_paths = []
@@ -833,36 +926,61 @@ async def _do_delete_album(album_name: str):
                 """).fetchall():
                     file_paths.append(afc_path)
                     asset_pks.append(pk)
+                current_count = len(asset_pks)
             else:
-                # Cherche l'album (correspondance exacte)
+                # Nom exact, tel qu'affiché par le scan
                 albums = conn.execute("""
                     SELECT Z_PK FROM ZGENERICALBUM
-                    WHERE ZTITLE IS NOT NULL AND ZTRASHEDSTATE = 0
-                      AND LOWER(ZTITLE) = LOWER(?)
+                    WHERE ZTITLE = ? AND ZTRASHEDSTATE = 0
                 """, (album_name,)).fetchall()
+                if len(albums) > 1:
+                    conn.close()
+                    _del_set(phase="error", error=f"Plusieurs albums s'appellent « {album_name.strip()} » "
+                             "sur l'iPhone : supprimez-les depuis l'app Photos.")
+                    return
+                current_count = 0
+                for (album_pk,) in albums:
+                    current_count = conn.execute(f"""
+                        SELECT COUNT(DISTINCT a.Z_PK)
+                        FROM {jt} j JOIN ZASSET a ON a.Z_PK = j.{asc}
+                        WHERE j.{ac} = ? AND a.ZTRASHEDSTATE = 0 AND a.ZDIRECTORY LIKE 'DCIM/%'
+                    """, (album_pk,)).fetchone()[0]
+                    rows = conn.execute(f"""
+                        SELECT DISTINCT '/' || a.ZDIRECTORY || '/' || a.ZFILENAME, a.Z_PK
+                        FROM {jt} j JOIN ZASSET a ON a.Z_PK = j.{asc}
+                        WHERE j.{ac} = ? AND a.ZDIRECTORY LIKE 'DCIM/%'
+                    """, (album_pk,)).fetchall()
+                    for afc_path, pk in rows:
+                        file_paths.append(afc_path)
+                        asset_pks.append(pk)
 
             if not albums and not asset_pks:
                 conn.close()
-                _del_set(phase="error", error=f"Album '{album_name}' introuvable")
+                _del_set(phase="error", error=f"Album « {album_name.strip()} » introuvable")
                 return
 
-            for (album_pk,) in albums:
-                rows = conn.execute(f"""
-                    SELECT DISTINCT '/' || a.ZDIRECTORY || '/' || a.ZFILENAME, a.Z_PK
-                    FROM {jt} j JOIN ZASSET a ON a.Z_PK = j.{asc}
-                    WHERE j.{ac} = ? AND a.ZDIRECTORY LIKE 'DCIM/%'
-                """, (album_pk,)).fetchall()
-                for afc_path, pk in rows:
-                    file_paths.append(afc_path)
-                    asset_pks.append(pk)
+            # Garde-fou : on ne supprime sur l'iPhone que ce qui a été copié sans erreur
+            refusal = _check_backed_up(album_name, current_count)
+            if refusal:
+                conn.close()
+                _del_set(phase="error", error=refusal)
+                return
 
             _del_set(total=len(file_paths))
 
-            # Étape 1 : modifie Photos.sqlite
+            # Copie de secours de la base Photos avant toute modification
+            conn.close()
+            saved = await asyncio.to_thread(_backup_photos_db, tmp)
+            print(f"Photos.sqlite sauvegarde dans {saved}")
+            conn = sqlite3.connect(str(db_path))
+
+            # Étape 1 : modifie Photos.sqlite. Les triggers d'Apple appellent des fonctions
+            # absentes ici : on les retire le temps des modifications, puis on les remet
+            # à l'identique avant de renvoyer la base sur l'iPhone.
             triggers = conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='trigger'"
+                "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL"
             ).fetchall()
-            for (tname,) in triggers:
+            for tname, _ in triggers:
                 conn.execute(f"DROP TRIGGER IF EXISTS [{tname}]")
 
             for (album_pk,) in albums:
@@ -874,7 +992,17 @@ async def _do_delete_album(album_name: str):
                     f"UPDATE ZASSET SET ZTRASHEDSTATE=1 WHERE Z_PK IN ({','.join(['?']*len(asset_pks))})",
                     asset_pks,
                 )
+
+            for _, tsql in triggers:
+                conn.execute(tsql)
             conn.commit()
+            restored = conn.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND sql IS NOT NULL"
+            ).fetchone()[0]
+            if restored != len(triggers):
+                conn.close()
+                raise RuntimeError(f"triggers non restaures ({restored}/{len(triggers)}), "
+                                   "rien n'a ete modifie sur l'iPhone")
             # Fichiers encore visibles dans Photos : jamais vidés, même s'ils portent le
             # même nom qu'un fichier annexe d'une photo supprimée
             visible = {f"/{d}/{f}".upper() for d, f in conn.execute(
@@ -891,10 +1019,9 @@ async def _do_delete_album(album_name: str):
             # Étape 2 : vide les fichiers physiques
             freed = 0
             for afc_path in file_paths:
-                with _del_lock:
-                    if _stop_delete:
-                        _del_set(phase="done")
-                        return
+                if _stop_delete:   # (pas sous _del_lock : _del_set le prend déjà)
+                    _del_set(phase="done")
+                    return
                 # La photo + ses fichiers annexes : vidéo Live Photo (.MOV), retouches (.AAE)
                 stem = afc_path.rsplit(".", 1)[0]
                 for p in dict.fromkeys((afc_path, stem + ".MOV", stem + ".AAE")):
@@ -915,16 +1042,16 @@ async def _do_delete_album(album_name: str):
 
         # Met à jour la liste d'albums dans state
         with _lock:
-            state["albums"] = [a for a in state["albums"] if a["name"].lower() != album_name.lower()]
+            state["albums"] = [a for a in state["albums"] if a["name"] != album_name]
             state["total_files"] = sum(a["count"] for a in state["albums"])
 
     except Exception as e:
         _del_set(phase="error", error=str(e))
 
-
 def start_delete(album_name: str):
     global _stop_delete
     _stop_delete = False
+    _del_set(phase="running", album=album_name, total=0, done=0, freed_bytes=0, error=None)
     def run():
         asyncio.run(_do_delete_album(album_name))
     threading.Thread(target=run, daemon=True).start()
@@ -1118,7 +1245,7 @@ tr:hover td { background:#fafafa; }
 <div class="modal-overlay" id="del-modal">
   <div class="modal">
     <h3>Supprimer l'album ?</h3>
-    <p id="del-modal-msg"></p>
+    <p id="del-modal-msg" style="white-space:pre-line"></p>
     <div class="modal-btns">
       <button class="btn-gray" onclick="closeDelModal()">Annuler</button>
       <button class="btn-blue" id="del-confirm-btn" style="background:#dc3545" onclick="confirmDelete()">Supprimer</button>
@@ -1136,11 +1263,12 @@ tr:hover td { background:#fafafa; }
     <span id="del-done">0</span> / <span id="del-total">0</span> fichiers
     &nbsp;—&nbsp; <span id="del-freed">0</span> Mo libérés
   </div>
-  <div id="del-error" style="color:#dc3545;font-size:13px;margin-top:6px;display:none"></div>
+  <div id="del-error" style="color:#dc3545;font-size:13px;margin-top:6px;display:none;white-space:pre-line"></div>
   <button id="btn-stop-del" onclick="stopOperation()"
     style="margin-top:8px;background:#856404;color:#fff;border:none;border-radius:6px;padding:6px 16px;font-size:13px;cursor:pointer;font-weight:600">
     ⏹ Interrompre
   </button>
+  <button id="btn-close-del" class="btn-gray" onclick="closeDelPanel()" style="margin-top:8px;display:none">Fermer</button>
 </div>
 
 <div class="card" id="albums-card" style="display:none">
@@ -1187,9 +1315,25 @@ function selectAll(val) {
   pushSelection();
 }
 
-function toggleAlbum(name) {
-  const a = albums.find(x => x.name === name);
+function toggleAlbumAt(i) {
+  const a = albums[i];
   if (a) { a.selected = !a.selected; pushSelection(); }
+}
+
+// POST d'une action ; si le serveur refuse (déjà occupé…), affiche la raison et réactive les boutons
+function postAction(url, body, btnIds) {
+  const opts = {method:'POST'};
+  if (body !== undefined) {
+    opts.headers = {'Content-Type':'application/json'};
+    opts.body = JSON.stringify(body);
+  }
+  return fetch(url, opts).then(r => {
+    if (r.ok) return;
+    return r.text().then(t => {
+      alert(t || ('Erreur ' + r.status));
+      (btnIds || []).forEach(id => document.getElementById(id).disabled = false);
+    });
+  }).catch(() => {});
 }
 
 function pushSelection() {
@@ -1260,7 +1404,7 @@ function startScan() {
   const dest = document.getElementById('dest').value.trim();
   if (!dest) { alert("Entrez un dossier de destination d'abord."); return; }
   document.getElementById('btn-scan').disabled = true;
-  fetch('/scan', {method:'POST'}).catch(() => {});
+  postAction('/scan', undefined, ['btn-scan']);
 }
 
 function startLiveCleanup() {
@@ -1271,8 +1415,7 @@ function startLiveCleanup() {
       + " 2. vérifiée, puis vidée sur l'iPhone pour libérer la place.\n\nContinuer ?")) return;
   document.getElementById('btn-live').disabled = true;
   document.getElementById('btn-scan').disabled = true;
-  fetch('/live-cleanup', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({destination: dest})}).catch(() => {});
+  postAction('/live-cleanup', {destination: dest}, ['btn-live', 'btn-scan']);
 }
 
 function startConvertAll() {
@@ -1282,8 +1425,7 @@ function startConvertAll() {
       + "Chaque HEIC est remplacé par un JPEG du même nom (qualité 95, date et infos conservées).\n"
       + "Le HEIC est supprimé : c'est définitif.\n\nContinuer ?")) return;
   document.getElementById('btn-convert').disabled = true;
-  fetch('/convert-all', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({destination: dest})}).catch(() => {});
+  postAction('/convert-all', {destination: dest}, ['btn-convert']);
 }
 
 function startCopy() {
@@ -1293,9 +1435,9 @@ function startCopy() {
   if (!selected.length) { alert("Sélectionnez au moins un album."); return; }
   document.getElementById('btn-copy').disabled = true;
   document.getElementById('btn-scan').disabled = true;
-  fetch('/copy', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({destination: dest, selected,
-                          convert_jpeg: document.getElementById('cb-jpeg').checked})}).catch(() => {});
+  postAction('/copy', {destination: dest, selected,
+                       convert_jpeg: document.getElementById('cb-jpeg').checked},
+             ['btn-copy', 'btn-scan']);
 }
 
 function updateUI(s) {
@@ -1378,7 +1520,7 @@ function stopOperation() {
 }
 
 function renderAlbums() {
-  document.getElementById('albums-tbody').innerHTML = albums.map(a => {
+  document.getElementById('albums-tbody').innerHTML = albums.map((a, i) => {
     const pct    = a.count > 0 ? Math.round(100 * (a.done + a.skipped) / a.count) : 0;
     const isDone = pct >= 100;
     const prog   = (a.done + a.skipped + a.errors > 0) ? `
@@ -1388,7 +1530,6 @@ function renderAlbums() {
         ${a.skipped ? `<span class="skip-badge">${a.skipped} ign.</span>` : ''}
       </div>` : '';
     const safeName = esc(a.name);
-    const rawName  = a.name.replace(/\\/g,'\\\\').replace(/`/g,'\\`').replace(/'/g,"\\'");
     let picto = '';
     if (a.backed_up) {
       const diff = a.count - a.backed_up_count;
@@ -1399,13 +1540,15 @@ function renderAlbums() {
         picto = `<span class="backup-picto" data-tip="⚠ Sauvegardé le ${a.backed_up_date} — ${a.backed_up_count} fichiers sauvegardés, ${a.count} actuels (${sign})">🟠</span>`;
       }
     }
-    return `<tr onclick="toggleAlbum('${safeName}')" style="cursor:pointer">
+    // Les albums sont désignés par leur position : un nom avec apostrophe ou guillemets
+    // (« L'été ») ne casse plus le clic.
+    return `<tr onclick="toggleAlbumAt(${i})" style="cursor:pointer">
       <td><input type="checkbox" class="cb" ${a.selected?'checked':''}
-          onclick="event.stopPropagation();toggleAlbum('${safeName}')"></td>
+          onclick="event.stopPropagation();toggleAlbumAt(${i})"></td>
       <td class="album-name">${picto}${safeName.trim()}</td>
       <td><span class="count-badge">${a.count}</span></td>
       <td>${prog}</td>
-      <td><button class="btn-delete" onclick="event.stopPropagation();deleteAlbum(\`${rawName}\`,${a.count})">🗑</button></td>
+      <td><button class="btn-delete" onclick="event.stopPropagation();deleteAlbumAt(${i})">🗑</button></td>
     </tr>`;
   }).join('');
 }
@@ -1428,10 +1571,16 @@ fetch('/state').then(r => r.json()).then(updateUI);
 
 // ---- Suppression d'album ----
 let _delQueue = [];   // liste de {name, count} à supprimer
+let _delErrors = [];  // albums refusés ou en erreur, affichés à la fin
+const DEL_NOTE = "\n\nSeuls les albums déjà copiés sans erreur (🟢) peuvent être supprimés. "
+  + "Une photo qui est aussi dans un autre album disparaît aussi de cet album sur l'iPhone.";
 
-function deleteAlbum(name, count) {
+function deleteAlbumAt(i) {
+  const a = albums[i];
+  if (!a) return;
+  const name = a.name, count = a.count;
   _delQueue = [{name, count}];
-  const msg = `Supprimer "${name}" et ses ${count} fichiers ? Cette action est irréversible.`;
+  const msg = `Supprimer "${name.trim()}" et ses ${count} fichiers ? Cette action est irréversible.` + DEL_NOTE;
   document.getElementById('del-modal-msg').textContent = msg;
   document.getElementById('del-modal').style.display = 'flex';
 }
@@ -1441,7 +1590,7 @@ function deleteSelected() {
   if (!sel.length) return;
   _delQueue = sel.map(a => ({name: a.name, count: a.count}));
   const totalFiles = sel.reduce((s, a) => s + a.count, 0);
-  const msg = `Supprimer ${sel.length} album(s) et leurs ${totalFiles} fichiers ? Cette action est irréversible.`;
+  const msg = `Supprimer ${sel.length} album(s) et leurs ${totalFiles} fichiers ? Cette action est irréversible.` + DEL_NOTE;
   document.getElementById('del-modal-msg').textContent = msg;
   document.getElementById('del-modal').style.display = 'flex';
 }
@@ -1454,13 +1603,34 @@ function closeDelModal() {
 function confirmDelete() {
   if (!_delQueue.length) return;
   document.getElementById('del-modal').style.display = 'none';
+  _delErrors = [];
+  document.getElementById('del-error').style.display = 'none';
+  document.getElementById('btn-close-del').style.display = 'none';
   _runNextDelete();
+}
+
+function _showDelError(name, msg) {
+  _delErrors.push(msg || ('Erreur sur ' + name));
+  const box = document.getElementById('del-error');
+  box.textContent = _delErrors.join('\n');
+  box.style.display = 'block';
+}
+
+function closeDelPanel() {
+  document.getElementById('del-panel').style.display = 'none';
 }
 
 function _runNextDelete() {
   if (!_delQueue.length) {
-    // Tout terminé : rescan iPhone pour rafraîchir la liste
-    document.getElementById('del-panel').style.display = 'none';
+    // Tout terminé : rescan iPhone pour rafraîchir la liste. En cas de refus ou
+    // d'erreur, le panneau reste affiché avec les messages.
+    if (_delErrors.length) {
+      document.getElementById('del-album-name').textContent = 'terminée avec des albums non supprimés';
+      document.getElementById('btn-stop-del').style.display = 'none';
+      document.getElementById('btn-close-del').style.display = 'inline-block';
+    } else {
+      closeDelPanel();
+    }
     fetch('/scan', {method: 'POST'}).catch(() => {});
     return;
   }
@@ -1474,20 +1644,15 @@ function _runNextDelete() {
   document.getElementById('del-total').textContent   = count;
   document.getElementById('del-freed').textContent   = '0';
   document.getElementById('del-progress-bar').style.width = '0%';
-  document.getElementById('del-error').style.display = 'none';
 
   fetch('/delete-album', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({album: name})
-  }).then(r => r.json()).then(d => {
-    if (d.error) {
-      document.getElementById('del-error').textContent = d.error;
-      document.getElementById('del-error').style.display = 'block';
-    } else {
-      pollDeleteState();
-    }
-  });
+  }).then(r => {
+    if (r.ok) { pollDeleteState(); return; }
+    return r.text().then(t => { _showDelError(name, t); _runNextDelete(); });
+  }).catch(() => { _showDelError(name, 'Serveur injoignable'); _runNextDelete(); });
 }
 
 function pollDeleteState() {
@@ -1502,10 +1667,7 @@ function pollDeleteState() {
     document.getElementById('del-freed').textContent = (freed / (1024*1024)).toFixed(1);
     document.getElementById('del-progress-bar').style.width = pct + '%';
 
-    if (s.error) {
-      document.getElementById('del-error').textContent = s.error;
-      document.getElementById('del-error').style.display = 'block';
-    }
+    if (s.phase === 'error') _showDelError(s.album, s.error);
 
     // Verrouille les cases pendant la suppression
     document.querySelectorAll('.cb').forEach(cb => cb.disabled = (s.phase === 'running'));
@@ -1527,6 +1689,25 @@ function pollDeleteState() {
 # ---------------------------------------------------------------------------
 # Serveur HTTP
 # ---------------------------------------------------------------------------
+
+def _busy_reason(action: str) -> str | None:
+    """
+    Une seule opération à la fois : copie, scan, conversion, nettoyage et suppression
+    utilisent tous l'iPhone ou le dossier des photos. Message d'erreur si occupé, sinon None.
+    """
+    with _del_lock:
+        deleting = delete_state["phase"] == "running"
+    with _lock:
+        phase = state["phase"]
+    if deleting:
+        # Le rescan lancé par la page à la fin d'une suppression arrive après « done »
+        return "Une suppression est en cours, attendez qu'elle se termine."
+    if phase == "scanning":
+        return "Un scan de l'iPhone est en cours, attendez qu'il se termine."
+    if phase == "copying":
+        return "Une opération est en cours (copie, conversion ou nettoyage), attendez qu'elle se termine."
+    return None
+
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
@@ -1589,23 +1770,6 @@ class Handler(BaseHTTPRequestHandler):
             with _del_lock:
                 body = json.dumps(delete_state, ensure_ascii=False).encode()
             self._send(200, "application/json", body)
-        elif p == "/debug-backup":
-            blog = _load_backup_log()
-            with _lock:
-                albums = state.get("albums", [])
-            result = []
-            for a in albums:
-                name_nfc = _norm_key(a["name"])
-                matched = name_nfc in blog
-                result.append({
-                    "name": a["name"],
-                    "name_nfc": name_nfc,
-                    "name_bytes": name_nfc.encode("utf-8").hex(),
-                    "backed_up": matched,
-                    "log_key_exists": matched,
-                })
-            body = json.dumps(result, ensure_ascii=False, indent=2).encode()
-            self._send(200, "application/json", body)
         else:
             self._send(404, "text/plain", b"Not found")
 
@@ -1622,11 +1786,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(400, "text/plain; charset=utf-8",
                            f"Dossier interdit : choisissez un dossier sous {DEST_ROOT}".encode())
                 return
-        if p == "/scan":
-            with _lock:
-                busy = state["phase"] in ("scanning", "copying")
+        if p in ("/scan", "/copy", "/convert-all", "/live-cleanup", "/delete-album"):
+            busy = _busy_reason(p)
             if busy:
-                self._send(409, "text/plain", b"Busy"); return
+                self._send(409, "text/plain; charset=utf-8", busy.encode()); return
+        if p == "/scan":
             start_scan()
             self._send(200, "application/json", b'{"ok":true}')
         elif p == "/browse":
@@ -1637,8 +1801,6 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/copy":
             body = self._read_json()
             with _lock:
-                if state["phase"] == "copying":
-                    self._send(409, "text/plain", b"Busy"); return
                 dest = DEFAULT_DEST if FIXED_DEST else body.get("destination", state["destination"])
                 state["destination"] = dest
             start_copy(dest, body.get("selected", []), bool(body.get("convert_jpeg")))
@@ -1646,16 +1808,12 @@ class Handler(BaseHTTPRequestHandler):
         elif p == "/convert-all":
             body = self._read_json()
             with _lock:
-                if state["phase"] in ("scanning", "copying"):
-                    self._send(409, "text/plain", b"Busy"); return
                 dest = DEFAULT_DEST if FIXED_DEST else body.get("destination", state["destination"])
             start_convert_all(dest)
             self._send(200, "application/json", b'{"ok":true}')
         elif p == "/live-cleanup":
             body = self._read_json()
             with _lock:
-                if state["phase"] in ("scanning", "copying"):
-                    self._send(409, "text/plain", b"Busy"); return
                 dest = DEFAULT_DEST if FIXED_DEST else body.get("destination", state["destination"])
                 state["destination"] = dest
             start_live_cleanup(dest)
@@ -1666,9 +1824,6 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, "application/json", b'{"ok":true}')
         elif p == "/delete-album":
             body = self._read_json()
-            with _del_lock:
-                if delete_state["phase"] == "running":
-                    self._send(409, "text/plain", b"Busy"); return
             start_delete(body["album"])
             self._send(200, "application/json", b'{"ok":true}')
         else:
